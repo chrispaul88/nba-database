@@ -663,7 +663,7 @@ function TonightStrip({ players, teams, onSelect }) {
   for (const g of games) {
     for (const side of ["away", "home"]) {
       const t = g[side], opp = g[side === "away" ? "home" : "away"];
-      const team = (teams || []).find((x) => modernAbbr(x.abbr || toAbbr(x.name)) === modernAbbr(t.abbr));
+      const team = (teams || []).find((x) => sameAbbr(x.abbr || toAbbr(x.name), t.abbr));
       if (!team) continue;
       const roster = rosterOf(team, players);
       const lu = lineupOf(roster, team.abbr || toAbbr(team.name));
@@ -1730,7 +1730,7 @@ function RecapsFeed({ players, teams, onSelect, pills }) {
   const [d, setD] = useState(null);
   useEffect(() => { let alive = true; setD(null); fetch("/api/season-stats?recap=" + days).then((r) => r.json()).then((x) => alive && setD(x)).catch(() => alive && setD({ error: "unreachable" })); return () => { alive = false; }; }, [days]);
   const byName = (n) => (players || []).find((p) => espnNrm(p.name) === espnNrm(n));
-  const teamBy = (ab) => (teams || []).find((t) => modernAbbr(t.abbr || toAbbr(t.name)) === modernAbbr(ab));
+  const teamBy = (ab) => (teams || []).find((t) => sameAbbr(t.abbr || toAbbr(t.name), ab));
   const Section = ({ title, children }) => (
     <div className="mb-4">
       <div className="text-[12px] font-extrabold tracking-widest text-slate-900 dark:text-white uppercase mb-2 px-1">{title}</div>
@@ -3168,7 +3168,7 @@ function TeamSchedule({ team, abbr, teams, onSelectTeam, onOpenGame, tilesOnly }
     fetch("/api/lineups?schedule=" + encodeURIComponent(modernAbbr(abbr))).then((r) => r.json()).then((x) => { const v = { ...x, at: Date.now() }; SCHED_CACHE[abbr] = v; if (alive) setD(v); }).catch(() => alive && setD({ games: [], error: "unreachable" }));
     return () => { alive = false; };
   }, [abbr]);
-  const byAbbr = (ab) => (teams || []).find((t) => modernAbbr(t.abbr || toAbbr(t.name)) === modernAbbr(ab));
+  const byAbbr = (ab) => (teams || []).find((t) => !isFaTeam(t) && sameAbbr(t.abbr || toAbbr(t.name), ab));
   const netOf = (ab) => { const t = byAbbr(ab); return t && t.ppg != null && t.oppPpg != null ? t.ppg - t.oppPpg : null; };
   const recOf = (ab) => { const t = byAbbr(ab); return t ? `${t.wins ?? 0}-${t.losses ?? 0}` : ""; };
   const games = d?.games || [];
@@ -3318,7 +3318,8 @@ function TeamLeaders({ roster, abbr, onSelectPlayer }) {
     ["Rebounding", [["reb", "Rebounds"], ["oreb", "Offensive"], ["dreb", "Defensive"]]],
     ["Defense", [["stl", "Steals"], ["blk", "Blocks"]]],
   ];
-  const top = (k) => rows.filter((x) => x.s[k] != null).sort((a, b) => b.s[k] - a.s[k])[0];
+  const totalOf = (x, k) => (x.s[k] || 0) * (x.s.gp || 1);       // stats are stored per game; the leader is whoever has the most on the season
+  const top = (k) => rows.filter((x) => x.s[k] != null).sort((a, b) => totalOf(b, k) - totalOf(a, k) || b.s[k] - a.s[k])[0];
   return (
     <div className="space-y-3">
       {GROUPS.map(([g, cats]) => {
@@ -3350,16 +3351,18 @@ function TeamBars({ roster, abbr, set, onSelectPlayer }) {
     <div className="space-y-4">
       {set.cols.map(([k, lbl]) => {
         const isPct = (set.pct || []).includes(k); const gate = set.gate?.[k];
-        const list = rows.filter((x) => x.s[k] != null && (!gate || (x.s[gate[0]] ?? 0) >= gate[1])).sort((a, b) => b.s[k] - a.s[k]).slice(0, 8);
+        const tot = (x) => (isPct ? x.s[k] : (x.s[k] || 0) * (x.s.gp || 1));   // season total for counting stats
+        const list = rows.filter((x) => x.s[k] != null && (!gate || (x.s[gate[0]] ?? 0) >= gate[1])).sort((a, b) => tot(b) - tot(a) || b.s[k] - a.s[k]).slice(0, 8);
         if (!list.length) return null;
-        const max = list[0].s[k] || 1;
-        const teamTotal = rows.reduce((a, x) => a + (x.s[k] || 0), 0) || 1;
+        const max = tot(list[0]) || 1;
+        const teamTotal = rows.reduce((a, x) => a + (x.s[k] != null ? tot(x) : 0), 0) || 1;
         return (
           <div key={k}>
             <div className="text-[11px] font-extrabold tracking-widest text-slate-900 dark:text-white uppercase mb-2 px-1">{set.names?.[k] || lbl}{set.share ? " · share of team" : (set.pct || []).includes(k) ? "" : " · season total"}</div>
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm px-4 py-2">
-              {list.map(({ p, s: st }) => {
-                const share = (st[k] / teamTotal) * 100;
+              {list.map((row) => {
+                const { p, s: st } = row;
+                const share = (tot(row) / teamTotal) * 100;
                 return (
                   <button key={p.id} onClick={() => onSelectPlayer(p)} className="w-full py-2 text-left">
                     <span className="flex items-baseline justify-between">
@@ -3370,7 +3373,7 @@ function TeamBars({ roster, abbr, set, onSelectPlayer }) {
                       </span>
                     </span>
                     <span className="block h-2 rounded-full bg-slate-100 dark:bg-slate-800 mt-1 overflow-hidden">
-                      <span className="block h-full rounded-full" style={{ width: Math.max(3, (set.share ? share / ((list[0].s[k] / teamTotal) * 100) : st[k] / max) * 100) + "%", backgroundColor: color }} />
+                      <span className="block h-full rounded-full" style={{ width: Math.max(3, (set.share ? share / ((tot(list[0]) / teamTotal) * 100) : tot(row) / max) * 100) + "%", backgroundColor: color }} />
                     </span>
                   </button>
                 );
@@ -3482,7 +3485,7 @@ function teamStatLine(roster, key, pct) {
 function TeamProfile({ roster, abbr, teams, players }) {
   const league = useMemo(() => (teams || []).filter((t) => !isFaTeam(t)).map((t) => {
     const ab = t.abbr || toAbbr(t.name);
-    const live = LIVE_STATS.teams && (LIVE_STATS.teams[modernAbbr(ab)] || LIVE_STATS.teams[ab] || Object.entries(LIVE_STATS.teams).find(([k]) => modernAbbr(k) === modernAbbr(ab))?.[1]);
+    const live = LIVE_STATS.teams && (LIVE_STATS.teams[modernAbbr(ab)] || LIVE_STATS.teams[ab] || Object.entries(LIVE_STATS.teams).find(([k]) => sameAbbr(k, ab))?.[1]);
     if (live && live.gp > 0) { const made = (att, pc) => (live[att] != null && live[pc] != null ? Math.round(live[att] * live[pc]) / 100 : null);   // makes per game = attempts × percentage
       return { abbr: ab, ...live, fgm: live.fgm ?? made("fga", "fg"), p3m: live.p3m ?? made("p3a", "p3"), ftm: live.ftm ?? made("fta", "ft") }; }
     if (LIVE_STATS.teams) return { abbr: ab };          // live season: a team with no game yet has no line
