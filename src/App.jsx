@@ -772,11 +772,14 @@ function CompareView({ a, b, color, onSwap }) {
 // "Jalen Johnson: 6+ REB in 90% of games" — built from every box score in the
 // last 30 days. The line shown is the highest one he still clears ≥ 70% of the
 // time, with the next line up beside it so you can see where it drops off.
-const CS_LINES = { pts: [5, 10, 15, 20, 25, 30, 35, 40], reb: [4, 6, 8, 10, 12, 14, 16], ast: [2, 4, 6, 8, 10, 12, 14], p3m: [1, 2, 3, 4, 5] };
+const CS_LINES = { pts: [5, 10, 15, 20, 25, 30, 35, 40, 45, 50], reb: [4, 6, 8, 10, 12, 14, 16, 18, 20], ast: [2, 4, 6, 8, 10, 12, 14, 16], p3m: [1, 2, 3, 4, 5, 6, 7, 8] };
 const CS_LABEL = { pts: "PTS", reb: "REB", ast: "AST", p3m: "3PM" };
 const CS_STATS = ["pts", "reb", "ast", "p3m"];
 function CheatSheet({ games, teams, players, onSelect, embedded, onMatchup }) {
   const [stat, setStat] = useState("pts");               // which prop the tables show: pts · p3m · reb · ast
+  const [mode, setMode] = useState("safe");              // cheat sheet list: "safe" (high probability) or "long" (longshots)
+  const [ticket, setTicket] = useState([]);              // longshot legs picked for the ticket builder
+  const [showAll, setShowAll] = useState({});            // tip-off groups opened past the first 10
   const [openRow, setOpenRow] = useState(null);          // the player whose full ladder of lines is open
   const [pick, setPick] = useState(null);                // one team, or null for the whole slate
   const floor = 70;                                      // a prop shows when it has hit in at least 70% of his games
@@ -857,7 +860,7 @@ function CheatSheet({ games, teams, players, onSelect, embedded, onMatchup }) {
     const edge = nGreat - nTough >= 2 ? "good" : nTough - nGreat >= 2 ? "tough" : nGreat > nTough ? "slightGood" : nTough > nGreat ? "slightTough" : "none";
     const tm = (teams || []).find((t) => !isFaTeam(t) && sameAbbr(t.abbr || toAbbr(t.name), ab));
     const nickname = tm && tm.name ? (/trail/i.test(tm.name) ? "Trail Blazers" : tm.name.trim().split(" ").pop()) : ab;
-    blocks.push({ mine, theirs, lg, tape, style, edge, nickname, key: g.id + ab, ab, opp, home: me === "home", date: g.date, live: g.state === "in", rows, b2b: lastRec ? isB2B(lastRec.team, g.date) : false,
+    blocks.push({ gid: g.id, mine, theirs, lg, tape, style, edge, nickname, key: g.id + ab, ab, opp, home: me === "home", date: g.date, live: g.state === "in", rows, b2b: lastRec ? isB2B(lastRec.team, g.date) : false,
       great: tiers.filter(([, t]) => t === "great").map(([k]) => CS_LABEL[k]), tough: tiers.filter(([, t]) => t === "tough").map(([k]) => CS_LABEL[k]) });
   }
   const shown = pick && blocks.some((x) => x.ab === pick) ? blocks.filter((x) => x.ab === pick) : blocks;
@@ -949,6 +952,127 @@ function CheatSheet({ games, teams, players, onSelect, embedded, onMatchup }) {
   // A prop makes the sheet when he has cleared the line in 80%+ of his games this season (5+ games),
   // 70%+ of his last 10, and he plays real minutes. The line is the highest one that passes.
   if (!embedded) {
+    const modeToggle = (
+      <div className="flex gap-1.5 mb-2 p-1 rounded-full bg-slate-200/70 dark:bg-slate-800">
+        {[["safe", "High probability"], ["long", "Longshots"]].map(([k, lbl]) => <button key={k} onClick={() => { setMode(k); setOpenRow(null); }} className={"flex-1 py-1.5 rounded-full text-[11px] font-extrabold " + (mode === k ? "bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm" : "text-slate-500 dark:text-slate-400")}>{lbl}</button>)}
+      </div>
+    );
+    const statPills = (
+      <div className="flex gap-1.5 mb-2">
+        {STAT_PILLS.map(([k, lbl]) => <button key={k} onClick={() => { setStat(k); setOpenRow(null); }} className={"flex-1 py-1.5 rounded-full text-[11px] font-extrabold border " + (stat === k ? "bg-blue-600 text-white border-transparent" : "bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-300 border-slate-200 dark:border-slate-800")}>{lbl}</button>)}
+      </div>
+    );
+    // ── Longshots: each player's ceiling line, how often he has reached it, and the price it needs ──
+    // The line is the highest one he has hit at least 3 times, in 12% to 40% of his games (10+ games, 18+ minutes).
+    if (mode === "long") {
+      const LONG_FLOOR = { pts: 20, reb: 8, ast: 6, p3m: 3 };
+      const legsFor = (k) => {
+        const out = [];
+        for (const x of blocks) {
+          if (x.live) continue;
+          const tier = (x.tape.find((t) => t.k === k) || {}).tier;
+          for (const r of x.rows) {
+            if (r.gp < 10 || Math.max(r.min, r.min5) < 18) continue;
+            let Lp = null;
+            for (const LL of CS_LINES[k]) { if (LL < LONG_FLOOR[k]) continue; const c = hitsOf(r.rec, k, LL).all; const rt = c.h / c.n; if (c.h >= 3 && rt >= 0.12 && rt <= 0.40) Lp = LL; }
+            if (Lp == null) continue;
+            const hh = hitsOf(r.rec, k, Lp);
+            const swing = r.min5 - r.min;
+            const tags = [];
+            if (tier === "great") tags.push(["Great", "bg-green-100 text-green-700"]);
+            if (tier === "tough") tags.push(["Tough", "bg-red-100 text-red-600"]);
+            if (x.b2b) tags.push(["B2B", "bg-orange-500 text-white"]);
+            if (swing >= 4) tags.push(["Min ↑", "bg-green-100 text-green-700"]);
+            if (swing <= -4) tags.push(["Min ↓", "bg-red-100 text-red-600"]);
+            const q = hh.all.h / hh.all.n;
+            out.push({ id: x.key + "|" + r.rec.name + "|" + k + "|" + Lp, r, x, k, Lp, hh, q, tags, score: q * 100 + (tier === "great" ? 3 : tier === "tough" ? -3 : 0) - (x.b2b ? 2 : 0) });
+          }
+        }
+        return out;
+      };
+      const legs = legsFor(stat).sort((a, b) => b.score - a.score || b.r.min - a.r.min);
+      const allLegs = CS_STATS.flatMap(legsFor);                                  // the ticket can mix stats
+      const mine = ticket.map((id) => allLegs.find((l) => l.id === id)).filter(Boolean);
+      const toggle = (id) => setTicket((t) => (t.includes(id) ? t.filter((y) => y !== id) : t.length >= 6 ? t : [...t, id]));
+      const slots = [];
+      for (const x of blocks.filter((b) => !b.live).sort((a, b) => new Date(a.date) - new Date(b.date))) {
+        const t = Math.floor(new Date(x.date).getTime() / 60000);
+        let slot = slots.find((sl) => sl.t === t); if (!slot) slots.push((slot = { t, date: x.date, games: [], legs: [] }));
+        const gm = x.home ? `${x.opp} @ ${x.ab}` : `${x.ab} @ ${x.opp}`; if (!slot.games.includes(gm)) slot.games.push(gm);
+      }
+      for (const l of legs) { const t = Math.floor(new Date(l.x.date).getTime() / 60000); const slot = slots.find((sl) => sl.t === t); if (slot) slot.legs.push(l); }
+      const american = (q) => (!(q > 0) || q >= 1 ? "—" : q >= 0.5 ? "-" + Math.round((100 * q) / (1 - q)).toLocaleString() : "+" + Math.round((100 * (1 - q)) / q).toLocaleString());
+      const combo = mine.reduce((a, l) => a * l.q, 1);
+      const sameGame = mine.some((l, i) => mine.some((m, j) => j > i && m.x.gid === l.x.gid));
+      const label = STAT_PILLS.find(([k]) => k === stat)[1];
+      return (
+        <div>
+          {modeToggle}
+          {statPills}
+          {/* ticket builder */}
+          <div className="mb-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
+            <div className="flex items-center justify-between px-3 py-2 bg-slate-900 dark:bg-slate-800 text-white">
+              <span className="text-[11px] font-extrabold tracking-widest uppercase">Your ticket · {mine.length} {mine.length === 1 ? "leg" : "legs"}</span>
+              {mine.length > 0 && <button onClick={() => setTicket([])} className="text-[10px] font-extrabold text-white/70">Clear</button>}
+            </div>
+            {mine.length === 0 ? (
+              <div className="px-3 py-3 text-[11px] text-slate-400">Tap players below to add legs. You'll see how often all of them have hit, and the payout that would be fair.</div>
+            ) : (<>
+              <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
+                {mine.map((l) => <button key={l.id} onClick={() => toggle(l.id)} className="flex items-center gap-1 pl-2 pr-1.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-slate-800 dark:text-slate-100">{lastNameOf(l.r.p || { name: l.r.rec.name })} {l.Lp}+ {CS_LABEL[l.k]} <span className="text-slate-400 font-extrabold">×</span></button>)}
+              </div>
+              <div className="grid grid-cols-3 gap-2 px-3 py-2.5 text-center">
+                <div><div className="text-[16px] font-black tabular-nums text-slate-900 dark:text-white leading-none">{combo >= 0.1 ? (combo * 100).toFixed(0) : combo >= 0.01 ? (combo * 100).toFixed(1) : (combo * 100).toFixed(2)}%</div><div className="text-[9px] font-extrabold tracking-widest uppercase text-slate-400 mt-1">Chance</div></div>
+                <div><div className="text-[16px] font-black tabular-nums text-slate-900 dark:text-white leading-none">1 in {Math.max(1, Math.round(1 / combo)).toLocaleString()}</div><div className="text-[9px] font-extrabold tracking-widest uppercase text-slate-400 mt-1">On history</div></div>
+                <div><div className="text-[16px] font-black tabular-nums text-green-600 leading-none">{american(combo)}</div><div className="text-[9px] font-extrabold tracking-widest uppercase text-slate-400 mt-1">Fair payout</div></div>
+              </div>
+              <div className="px-3 pb-2.5 text-[10px] text-slate-400 leading-snug">If the sportsbook pays more than {american(combo)} for this ticket, the price is better than these players' history. Less, and it's worse.{sameGame ? " Two of these legs are in the same game, so they tend to hit or miss together and this number is rougher." : ""}</div>
+            </>)}
+          </div>
+          <div className="flex items-baseline justify-between px-1 mb-1.5">
+            <span className="text-[11px] font-extrabold tracking-widest uppercase text-slate-900 dark:text-white">{label} · {legs.length} {legs.length === 1 ? "longshot" : "longshots"}</span>
+            <span className="text-[9px] font-semibold text-slate-400 whitespace-nowrap">by tip-off</span>
+          </div>
+          {legs.length > 0 ? slots.map((sl) => { const open = !!showAll[sl.t + stat]; const shown = open ? sl.legs : sl.legs.slice(0, 10); return (
+            <div key={sl.t} className="mb-3 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+              <div className="flex items-baseline gap-2 px-3 py-2 bg-slate-900 dark:bg-slate-800 text-white">
+                <span className="text-[14px] font-black tabular-nums whitespace-nowrap">{new Date(sl.date).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>
+                <span className="flex-1 min-w-0 text-[10px] font-semibold text-white/75 truncate">{sl.games.join(" · ")}</span>
+                <span className="text-[10px] font-extrabold text-white/75 whitespace-nowrap">{sl.legs.length} {sl.legs.length === 1 ? "leg" : "legs"}</span>
+              </div>
+              {sl.legs.length > 0 ? (<>
+                <div className="flex items-center gap-1 px-3 py-1 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-100 dark:border-slate-800 text-[9px] font-extrabold tracking-widest text-slate-400 uppercase">
+                  <span className="flex-1">Player</span><span className="w-9 text-center">Line</span><span className="w-10 text-center">L10</span><span className="w-[58px] text-center">Season</span><span className="w-[46px] text-right whitespace-nowrap tracking-normal">Needs</span>
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {shown.map((l) => { const on = ticket.includes(l.id); return (
+                    <button key={l.id} onClick={() => toggle(l.id)} className={"w-full flex items-center gap-1 px-3 py-1.5 text-left " + (on ? "bg-blue-50 dark:bg-blue-500/10" : "active:bg-slate-50 dark:active:bg-slate-800")}>
+                      <span className={"w-4 h-4 mr-1 rounded-full border-2 shrink-0 flex items-center justify-center text-[9px] font-black " + (on ? "bg-blue-600 border-blue-600 text-white" : "border-slate-300 dark:border-slate-600 text-transparent")}>✓</span>
+                      <span className="flex-1 min-w-0">
+                        <span className="block text-[13px] font-bold text-slate-900 dark:text-white truncate">{l.r.rec.name}</span>
+                        <span className="flex flex-wrap items-center gap-x-1 gap-y-0.5 mt-0.5 min-w-0">
+                          <span className="text-[10px] text-slate-400 whitespace-nowrap">{l.x.ab} {l.x.home ? "vs" : "@"} {l.x.opp}</span>
+                          {l.r.p && isSidelined(l.r.p) && <StatusBadge status={effectiveStatus(l.r.p)} />}
+                          {l.tags.map((t) => <span key={t[0]} className={"px-1 py-px rounded text-[8px] font-extrabold uppercase whitespace-nowrap " + t[1]}>{t[0]}</span>)}
+                        </span>
+                      </span>
+                      <span className="w-9 text-center text-[14px] font-black tabular-nums text-slate-900 dark:text-white">{l.Lp}+</span>
+                      <span className="w-10 text-center text-[12px] font-bold tabular-nums text-slate-600 dark:text-slate-300">{l.hh.l10.h}/{l.hh.l10.n}</span>
+                      <span className="w-[58px] text-center"><span className="block text-[12px] font-extrabold tabular-nums text-slate-900 dark:text-white leading-none">{l.hh.all.h}/{l.hh.all.n}</span><span className="block text-[9px] font-bold tabular-nums text-slate-400 leading-none mt-0.5">{Math.round(l.q * 100)}%</span></span>
+                      <span className="w-[46px] text-right text-[12px] font-extrabold tabular-nums text-green-600">{american(l.q)}</span>
+                    </button>
+                  ); })}
+                </div>
+                {sl.legs.length > 10 && <button onClick={() => setShowAll((m) => ({ ...m, [sl.t + stat]: !open }))} className="w-full py-2 text-[11px] font-extrabold text-blue-500 border-t border-slate-100 dark:border-slate-800">{open ? "Show fewer" : `Show ${sl.legs.length - 10} more`}</button>}
+              </>) : <div className="text-center text-[11px] text-slate-400 py-3 px-3">No {label.toLowerCase()} longshot fits in {sl.games.length === 1 ? "this game" : "these games"}.</div>}
+            </div>
+          ); }) : (
+            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 text-center text-xs text-slate-400">{blocks.some((x) => !x.live) ? `No ${label.toLowerCase()} longshot fits yet. Players need 10 games before a ceiling line is listed.` : "No games left to tip off on this day."}</div>
+          )}
+          <div className="text-[9px] text-slate-400 px-1 mt-2 leading-snug">Line = the highest one he has reached at least 3 times, in 12% to 40% of his games this season (10+ games, 18+ minutes a night; players ruled out are left off). Needs = the price where that leg breaks even on his season rate; a bigger payout than that is in your favor. These are rare events measured on few games, so the true rate can be well above or below what's shown. Most longshot tickets lose.</div>
+        </div>
+      );
+    }
     const FLOOR_LINE = { pts: 10, reb: 4, ast: 4, p3m: 1 };          // skip lines too low to be worth a bet
     const picks = [];
     for (const x of blocks) {
@@ -982,9 +1106,8 @@ function CheatSheet({ games, teams, players, onSelect, embedded, onMatchup }) {
     const label = STAT_PILLS.find(([k]) => k === stat)[1];
     return (
       <div>
-        <div className="flex gap-1.5 mb-2">
-          {STAT_PILLS.map(([k, lbl]) => <button key={k} onClick={() => { setStat(k); setOpenRow(null); }} className={"flex-1 py-1.5 rounded-full text-[11px] font-extrabold border " + (stat === k ? "bg-blue-600 text-white border-transparent" : "bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-300 border-slate-200 dark:border-slate-800")}>{lbl}</button>)}
-        </div>
+        {modeToggle}
+        {statPills}
         <div className="flex items-baseline justify-between px-1 mb-1.5">
           <span className="text-[11px] font-extrabold tracking-widest uppercase text-slate-900 dark:text-white">{label} · {picks.length} high-probability {picks.length === 1 ? "prop" : "props"}</span>
           <span className="text-[9px] font-semibold text-slate-400 whitespace-nowrap">by tip-off</span>
