@@ -598,6 +598,9 @@ function ContractCard({ c, big }) {
 const totalOf = (st, key) => (st && st[key] != null && st.gp ? Math.round(st[key] * st.gp) : st && st[key] != null ? st[key] : null);
 // League rank by season TOTAL (not average). Ties share a rank: "30th (tied)".
 const curStats = (p) => (p.stats || []).find((x) => x.season === CURRENT_SEASON) || null;
+// A traded player's line with one team only (his games for that team). Team leaders and team bars use this,
+// so points he scored for his old club don't count toward his new one. Everyone else: the season line.
+const teamStint = (p, abbr) => { const c = curStats(p); if (!c || !c.split) return c; const k = Object.keys(c.split).find((x) => sameAbbr(x, abbr)); return k ? { ...c, ...c.split[k], stint: true } : c; };
 function leagueRank(players, p, key) {
   const st = curStats(p); const v = totalOf(st, key);
   if (v == null) return null;
@@ -3434,7 +3437,7 @@ function TeamInjuries({ roster, abbr, onSelectPlayer }) {
 // ── Team Leaders: box-score-style leader rows, grouped ──
 function TeamLeaders({ roster, abbr, onSelectPlayer }) {
   const color = teamColor(abbr);
-  const rows = roster.map((p) => ({ p, s: curStats(p) })).filter((x) => x.s && (x.s.gp ?? 0) > 0);
+  const rows = roster.map((p) => ({ p, s: teamStint(p, abbr) })).filter((x) => x.s && (x.s.gp ?? 0) > 0);
   const GROUPS = [
     ["Offense", [["pts", "Points"], ["fgm", "Field goals"], ["p3m", "Threes"], ["ftm", "Free throws"]]],
     ["Playmaking", [["ast", "Assists"], ["min", "Minutes"]]],
@@ -3454,7 +3457,7 @@ function TeamLeaders({ roster, abbr, onSelectPlayer }) {
             {items.map(([k, l, x]) => (
               <button key={k} onClick={() => onSelectPlayer(x.p)} className="w-full flex items-center gap-3 px-4 py-2 text-left active:bg-slate-50 dark:active:bg-slate-800">
                 <Avatar p={x.p} />
-                <span className="flex-1 min-w-0"><span className="block text-[13px] font-bold text-slate-900 dark:text-white truncate">{x.p.name}</span><span className="block text-[9px] font-semibold tracking-wider uppercase text-slate-400">{l}</span></span>
+                <span className="flex-1 min-w-0"><span className="block text-[13px] font-bold text-slate-900 dark:text-white truncate">{x.p.name}</span><span className="block text-[9px] font-semibold tracking-wider uppercase text-slate-400">{l}{x.s.stint ? ` · with ${abbr}` : ""}</span></span>
                 <span className="text-right"><span className="block text-lg font-extrabold text-slate-900 dark:text-white tabular-nums leading-none">{Math.round(x.s[k] * (x.s.gp || 1)).toLocaleString()}</span><span className="block text-[10px] font-semibold text-slate-400 tabular-nums mt-0.5">{fmt1(x.s[k])}/g</span></span>
               </button>
             ))}
@@ -3469,7 +3472,7 @@ function TeamLeaders({ roster, abbr, onSelectPlayer }) {
 // ── Team Bars: one card per stat, football-style bars (Volume shows team share) ──
 function TeamBars({ roster, abbr, set, onSelectPlayer }) {
   const color = teamColor(abbr);
-  const rows = roster.map((p) => ({ p, s: curStats(p) })).filter((x) => x.s && (x.s.gp ?? 0) > 0);
+  const rows = roster.map((p) => ({ p, s: teamStint(p, abbr) })).filter((x) => x.s && (x.s.gp ?? 0) > 0);
   return (
     <div className="space-y-4">
       {set.cols.map(([k, lbl]) => {
@@ -4919,7 +4922,7 @@ export default function App() {
             const r = by[espnNrm(p.name)];
             if (!r || !(r.gp > 0)) return p;
             const row = { season: CURRENT_SEASON, live: true, espnId: r.id || null, gp: r.gp, min: r.min, pts: r.pts, reb: r.reb, oreb: r.oreb, dreb: r.dreb, ast: r.ast, stl: r.stl, blk: r.blk, tov: r.tov,
-              fg: r.fg, p3: r.p3, ft: r.ft, fgm: r.fgm, fga: r.fga, p3m: r.p3m, p3a: r.p3a, ftm: r.ftm, fta: r.fta };
+              fg: r.fg, p3: r.p3, ft: r.ft, fgm: r.fgm, fga: r.fga, p3m: r.p3m, p3a: r.p3a, ftm: r.ftm, fta: r.fta, split: r.split || null };
             const rest = (p.stats || []).filter((x) => x.season !== CURRENT_SEASON);
             return { ...p, stats: [row, ...rest] };
           }));
