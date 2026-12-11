@@ -143,10 +143,14 @@ async function buildRange(f, t) {
         let rec = tot[nrm(name)];
         if (!rec) { rec = { id: a.athlete?.id, name, team: ABBR_FIX[raw] || raw, pos: a.athlete?.position?.abbreviation || "", headshot: a.athlete?.headshot?.href || null, gp: 0, tot: Object.fromEntries(["min", "pts", "reb", "oreb", "dreb", "ast", "stl", "blk", "tov", "fgm", "fga", "p3m", "p3a", "ftm", "fta"].map((k) => [k, 0])), live: false }; tot[nrm(name)] = rec; }
         rec.gp += 1;
+        const tab = ABBR_FIX[raw] || raw;                       // the team he played this game for
+        rec.team = tab;                                         // games are read oldest → newest, so this ends on his current team
+        const B = (rec.by || (rec.by = {}))[tab] || (rec.by[tab] = { gp: 0, tot: Object.fromEntries(["min", "pts", "reb", "oreb", "dreb", "ast", "stl", "blk", "tov", "fgm", "fga", "p3m", "p3a", "ftm", "fta"].map((k) => [k, 0])) });
+        B.gp += 1;
         cols.forEach((c, i) => {
           const k = BOX[c]; if (!k) return; const v = a.stats?.[i];
-          if (k.endsWith("_")) { const [m, att] = splitMade(v); const pfx = k.slice(0, -1); rec.tot[pfx + "m"] += m; rec.tot[pfx + "a"] += att; }
-          else rec.tot[k] += Number(v) || 0;
+          if (k.endsWith("_")) { const [m, att] = splitMade(v); const pfx = k.slice(0, -1); rec.tot[pfx + "m"] += m; rec.tot[pfx + "a"] += att; B.tot[pfx + "m"] += m; B.tot[pfx + "a"] += att; }
+          else { rec.tot[k] += Number(v) || 0; B.tot[k] += Number(v) || 0; }
         });
       }
     }
@@ -306,7 +310,7 @@ export default async function handler(req, res) {
       const host = req.headers["x-forwarded-host"] || req.headers.host;
       const parts = await Promise.all(ranges.map(async ([f, t]) => {
         try {
-          const r = await fetch(`https://${host}/api/season-stats?chunk=${f}-${t}`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(40000) });
+          const r = await fetch(`https://${host}/api/season-stats?chunk=${f}-${t}&v=2`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(40000) });
           if (!r.ok) throw new Error("HTTP " + r.status);
           const j = await r.json(); if (!j || !j.tot) throw new Error("bad chunk");
           return j;
@@ -316,7 +320,9 @@ export default async function handler(req, res) {
         gamesSeen += part.gamesSeen || 0; gamesUsed += part.gamesUsed || 0; gamesFailed += part.failed || 0;
         for (const [k, r] of Object.entries(part.tot || {})) {
           const have = tot[k];
-          if (!have) { tot[k] = { ...r, tot: { ...r.tot } }; continue; }
+          const mergeBy = (into, from) => { for (const [ab, b] of Object.entries(from || {})) { const h = into[ab] || (into[ab] = { gp: 0, tot: {} }); h.gp += b.gp || 0; for (const [sk, v] of Object.entries(b.tot || {})) h.tot[sk] = (h.tot[sk] || 0) + (Number(v) || 0); } return into; };
+          if (!have) { tot[k] = { ...r, tot: { ...r.tot }, by: mergeBy({}, r.by) }; continue; }
+          mergeBy(have.by || (have.by = {}), r.by);
           have.gp += r.gp; have.team = r.team; have.id = r.id || have.id; have.pos = r.pos || have.pos; have.headshot = r.headshot || have.headshot;
           for (const [sk, v] of Object.entries(r.tot || {})) have.tot[sk] = (have.tot[sk] || 0) + (Number(v) || 0);
         }
@@ -366,11 +372,14 @@ export default async function handler(req, res) {
             let rec = tot[nrm(name)];
             if (!rec) { rec = { id: a.athlete?.id, name, team: ABBR_FIX[raw] || raw, pos: a.athlete?.position?.abbreviation || "", headshot: a.athlete?.headshot?.href || null, gp: 0, tot: Object.fromEntries(["min", "pts", "reb", "oreb", "dreb", "ast", "stl", "blk", "tov", "fgm", "fga", "p3m", "p3a", "ftm", "fta"].map((k) => [k, 0])), live: false }; tot[nrm(name)] = rec; }
             rec.gp += 1; rec.live = true;
+            const tab = ABBR_FIX[raw] || raw; rec.team = tab;
+            const B = (rec.by || (rec.by = {}))[tab] || (rec.by[tab] = { gp: 0, tot: Object.fromEntries(["min", "pts", "reb", "oreb", "dreb", "ast", "stl", "blk", "tov", "fgm", "fga", "p3m", "p3a", "ftm", "fta"].map((k) => [k, 0])) });
+            B.gp += 1;
             cols.forEach((c, i) => {
               const k = BOX[c]; if (!k) return;
               const v = a.stats?.[i];
-              if (k.endsWith("_")) { const [m, att] = splitMade(v); const pfx = k.slice(0, -1); rec.tot[pfx + "m"] += m; rec.tot[pfx + "a"] += att; }
-              else rec.tot[k] += Number(v) || 0;
+              if (k.endsWith("_")) { const [m, att] = splitMade(v); const pfx = k.slice(0, -1); rec.tot[pfx + "m"] += m; rec.tot[pfx + "a"] += att; B.tot[pfx + "m"] += m; B.tot[pfx + "a"] += att; }
+              else { rec.tot[k] += Number(v) || 0; B.tot[k] += Number(v) || 0; }
             });
           }
         }
@@ -378,14 +387,18 @@ export default async function handler(req, res) {
     } catch {}
 
     // 3) Back to per-game + percentages
-    const players = Object.values(tot).filter((r) => r.gp > 0).map((r) => {
-      const g = r.gp, t = r.tot;
-      const pg = (k) => Math.round((t[k] / g) * 10) / 10;
+    const lineOf = (g, t) => {
+      const pg = (k) => Math.round(((t[k] || 0) / g) * 10) / 10;
       const pct = (m, a) => (t[a] ? Math.round((t[m] / t[a]) * 1000) / 10 : null);
-      return { id: r.id, name: r.name, team: r.team, pos: r.pos, headshot: r.headshot, gp: g, live: r.live,
-        min: pg("min"), pts: pg("pts"), reb: pg("reb"), oreb: pg("oreb"), dreb: pg("dreb"), ast: pg("ast"), stl: pg("stl"), blk: pg("blk"), tov: pg("tov"),
+      return { gp: g, min: pg("min"), pts: pg("pts"), reb: pg("reb"), oreb: pg("oreb"), dreb: pg("dreb"), ast: pg("ast"), stl: pg("stl"), blk: pg("blk"), tov: pg("tov"),
         fgm: pg("fgm"), fga: pg("fga"), p3m: pg("p3m"), p3a: pg("p3a"), ftm: pg("ftm"), fta: pg("fta"),
         fg: pct("fgm", "fga"), p3: pct("p3m", "p3a"), ft: pct("ftm", "fta") };
+    };
+    const players = Object.values(tot).filter((r) => r.gp > 0).map((r) => {
+      const stints = Object.entries(r.by || {}).filter(([, b]) => b.gp > 0);
+      // traded this season: his line with each team, so a team's leaders only count what he did for that team
+      const split = stints.length > 1 ? Object.fromEntries(stints.map(([ab, b]) => [ab, lineOf(b.gp, b.tot)])) : undefined;
+      return { id: r.id, name: r.name, team: r.team, pos: r.pos, headshot: r.headshot, live: r.live, ...lineOf(r.gp, r.tot), split };
     });
     const teams = {};
     for (const [ab, T] of Object.entries(teamTot)) {
