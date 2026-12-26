@@ -791,20 +791,29 @@ function CheatSheet({ games, teams, players, onSelect, embedded, onMatchup }) {
   const slate = [];                                       // [{ ab, opp, home }] using ESPN's codes from the scoreboard
   for (const g of upcoming) for (const [me, them] of [["away", "home"], ["home", "away"]]) slate.push({ ab: g[me].abbr, opp: g[them].abbr, home: me === "home", date: g.date });
   const slateKey = slate.map((x) => x.ab).sort().join(",");
+  // Airtable decides which team a player is on. For someone traded this season and now on tonight's slate,
+  // his earlier games were with another club: ask for that club's games too, so his whole season counts.
+  const extraTeams = [];
+  for (const p of players || []) {
+    const now = teamOfPlayer(p); if (!now || !slate.some((x) => sameAbbr(x.ab, now))) continue;
+    const c = curStats(p); if (!c) continue;
+    for (const old of [...Object.keys(c.split || {}), c.espnTeam].filter(Boolean)) if (!sameAbbr(old, now) && !slate.some((x) => sameAbbr(x.ab, old)) && !extraTeams.some((y) => sameAbbr(y, old))) extraTeams.push(old);
+  }
+  const teamsKey = [...slate.map((x) => x.ab), ...extraTeams].sort().join(",");
   useEffect(() => {
     if (!slateKey) { setData({ players: [] }); return; }
     let alive = true; setData(null);
-    fetch("/api/season-stats?logs=season&teams=" + encodeURIComponent(slateKey))
+    fetch("/api/season-stats?logs=season&teams=" + encodeURIComponent(teamsKey))
       .then((r) => r.ok ? r.json() : r.text().then((t) => ({ error: "HTTP " + r.status + (/timeout|FUNCTION_INVOCATION/i.test(t) ? " (timed out)" : "") })))
       .then((d) => alive && setData(d && d.players ? d : { players: [], error: d?.error || "No data returned" }))
       .catch((e) => alive && setData({ players: [], error: String(e.message || e) }));
     return () => { alive = false; };
-  }, [slateKey]);
+  }, [teamsKey]);
   const slotOf = (ab) => slate.find((x) => sameAbbr(x.ab, ab));
   // Back-to-back: the team's most recent game was the calendar day (Eastern) before this one
   const etDay = (d) => new Date(new Date(d).toLocaleString("en-US", { timeZone: "America/New_York" }));
   const lastGameOf = {};
-  for (const rec of (data && data.players) || []) { const last = rec.g[rec.g.length - 1]; if (last && (!lastGameOf[rec.team] || new Date(last.d) > new Date(lastGameOf[rec.team]))) lastGameOf[rec.team] = last.d; }
+  for (const rec of (data && data.players) || []) { const pp = (players || []).find((x) => espnNrm(x.name) === espnNrm(rec.name)); if (pp && teamOfPlayer(pp) && !sameAbbr(teamOfPlayer(pp), rec.team)) continue; const last = rec.g[rec.g.length - 1]; if (last && (!lastGameOf[rec.team] || new Date(last.d) > new Date(lastGameOf[rec.team]))) lastGameOf[rec.team] = last.d; }
   const isB2B = (team, gameDate) => { const last = lastGameOf[team]; if (!last || !gameDate) return false; const y = etDay(gameDate); y.setDate(y.getDate() - 1); return etDay(last).toDateString() === y.toDateString(); };
   if (!data) return <div className={"px-4 text-center text-xs text-slate-400 " + (embedded ? "py-5" : "py-10")}>Reading this season's box scores for these teams…</div>;
   if (data.error) return <div className={"px-4 text-center text-xs text-slate-400 " + (embedded ? "py-5" : "py-10")}>Couldn't load the game logs ({data.error}). Pull down to refresh, or try again in a minute.</div>;
@@ -824,8 +833,9 @@ function CheatSheet({ games, teams, players, onSelect, embedded, onMatchup }) {
     const ab = g[me].abbr, opp = g[them].abbr;
     const rows = [];
     for (const rec of data.players) {
-      if (!sameAbbr(rec.team, ab) || rec.g.length < 3) continue;
       const p = (players || []).find((x) => espnNrm(x.name) === espnNrm(rec.name));
+      const club = (p && teamOfPlayer(p)) || rec.team;       // traded players follow Airtable right away
+      if (!sameAbbr(club, ab) || rec.g.length < 3) continue;
       if (p && healthOf(p) === "out") continue;
       const avg = (list) => (list.length ? list.reduce((x, y) => x + (y.min || 0), 0) / list.length : 0);
       const min = avg(rec.g), min5 = avg(rec.g.slice(-5));
@@ -1173,9 +1183,13 @@ function CheatSheet({ games, teams, players, onSelect, embedded, onMatchup }) {
             {x.b2b && <span className="px-1.5 py-0.5 rounded-full text-[9px] font-extrabold bg-orange-500 text-white shrink-0">B2B</span>}
           </div>
           {/* verdict for the chosen stat */}
-          {(() => { const t = x.tape.find((y) => y.k === stat); const tier = t && t.tier; const word = STAT_PILLS.find(([k]) => k === stat)[1].toLowerCase(); return (
-            <div className={"px-3 py-1.5 text-[11px] font-extrabold tracking-widest uppercase bg-slate-100 dark:bg-slate-800/70 " + (tier === "great" ? "text-green-600" : tier === "tough" ? "text-red-500" : "text-slate-500 dark:text-slate-300")}>
-              {tier === "great" ? `Great matchup for ${word}` : tier === "tough" ? `Tough matchup for ${word}` : `No clear edge for ${word}`}
+          {(() => { const t = x.tape.find((y) => y.k === stat); const tier = t && t.tier; const word = STAT_PILLS.find(([k]) => k === stat)[1].toLowerCase();
+            const most = t && t.dRank && t.nD ? t.nD - t.dRank + 1 : null;      // 1 = allows the most
+            const why = most == null ? "" : most === 1 ? `${x.opp} allows the most ${word}` : most === t.nD ? `${x.opp} allows the fewest ${word}` : most <= t.nD / 2 ? `${x.opp} allows the ${ordinal(most)}-most ${word}` : `${x.opp} allows the ${ordinal(t.dRank)}-fewest ${word}`;
+            return (
+            <div className={"px-3 py-1.5 bg-slate-100 dark:bg-slate-800/70 " + (tier === "great" ? "text-green-600" : tier === "tough" ? "text-red-500" : "text-slate-500 dark:text-slate-300")}>
+              <div className="text-[11px] font-extrabold tracking-widest uppercase">{tier === "great" ? `Great matchup for ${word}` : tier === "tough" ? `Tough matchup for ${word}` : `No clear edge for ${word}`}</div>
+              {why && <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">{why} · each stat is judged on its own</div>}
             </div>
           ); })()}
           {/* tale of the tape: this offense on the left, what the other defense allows on the right */}
@@ -4922,7 +4936,7 @@ export default function App() {
             const r = by[espnNrm(p.name)];
             if (!r || !(r.gp > 0)) return p;
             const row = { season: CURRENT_SEASON, live: true, espnId: r.id || null, gp: r.gp, min: r.min, pts: r.pts, reb: r.reb, oreb: r.oreb, dreb: r.dreb, ast: r.ast, stl: r.stl, blk: r.blk, tov: r.tov,
-              fg: r.fg, p3: r.p3, ft: r.ft, fgm: r.fgm, fga: r.fga, p3m: r.p3m, p3a: r.p3a, ftm: r.ftm, fta: r.fta, split: r.split || null };
+              fg: r.fg, p3: r.p3, ft: r.ft, fgm: r.fgm, fga: r.fga, p3m: r.p3m, p3a: r.p3a, ftm: r.ftm, fta: r.fta, split: r.split || null, espnTeam: r.team || null };
             const rest = (p.stats || []).filter((x) => x.season !== CURRENT_SEASON);
             return { ...p, stats: [row, ...rest] };
           }));
