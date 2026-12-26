@@ -52,6 +52,17 @@ export default async function handler(req, res) {
       scoring: !!p.scoringPlay, away: p.awayScore ?? null, home: p.homeScore ?? null, scoreValue: p.scoreValue ?? 0,
     }));
 
+    // game flow: every score change as [seconds played, away score, home score], oldest first
+    const leftOf = (c) => { const m = String(c || "").match(/^(\d+):(\d+(?:\.\d+)?)$/); return m ? Number(m[1]) * 60 + Number(m[2]) : Number(c) || 0; };
+    const playedAt = (per, c) => { const q = Number(per) || 1; const len = q <= 4 ? 720 : 300; const before = q <= 4 ? (q - 1) * 720 : 2880 + (q - 5) * 300; return Math.round(before + Math.max(0, len - leftOf(c))); };
+    const flow = [];
+    for (const pl of d.plays || []) {
+      if (!pl.scoringPlay || pl.awayScore == null || pl.homeScore == null) continue;
+      const row = [playedAt(pl.period?.number, pl.clock?.displayValue), Number(pl.awayScore), Number(pl.homeScore)];
+      const last = flow[flow.length - 1];
+      if (!last || last[1] !== row[1] || last[2] !== row[2]) flow.push(row);
+    }
+
     // box score: one block per team — column labels + a row per player
     const box = {};
     for (const tb of d.boxscore?.players || []) {
@@ -60,7 +71,7 @@ export default async function handler(req, res) {
       box[ab] = {
         cols: grp.names || grp.labels || [],
         rows: (grp.athletes || []).map((a) => ({
-          id: a.athlete?.id, name: a.athlete?.shortName || a.athlete?.displayName || "", pos: a.athlete?.position?.abbreviation || "",
+          id: a.athlete?.id, name: a.athlete?.shortName || a.athlete?.displayName || "", full: a.athlete?.displayName || "", pos: a.athlete?.position?.abbreviation || "",
           starter: !!a.starter, dnp: !!a.didNotPlay, reason: a.reason || null, stats: a.stats || [],
         })),
       };
@@ -71,7 +82,7 @@ export default async function handler(req, res) {
     return res.status(200).json({
       id, state: type.state || "pre", detail: type.shortDetail || type.detail || "", completed: !!type.completed,
       period: st.period ?? null, clock: st.displayClock ?? null, date: comp.date || d.header?.competitions?.[0]?.date || null,
-      home, away, leaders, plays, box,
+      home, away, leaders, plays, box, flow,
       venue: info.venue?.fullName || null, attendance: info.attendance ?? null,
       broadcast: ((comp.broadcasts || [])[0]?.media?.shortName) || null,
       updatedAt: new Date().toISOString(),
