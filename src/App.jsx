@@ -1184,12 +1184,9 @@ function CheatSheet({ games, teams, players, onSelect, embedded, onMatchup }) {
           </div>
           {/* verdict for the chosen stat */}
           {(() => { const t = x.tape.find((y) => y.k === stat); const tier = t && t.tier; const word = STAT_PILLS.find(([k]) => k === stat)[1].toLowerCase();
-            const most = t && t.dRank && t.nD ? t.nD - t.dRank + 1 : null;      // 1 = allows the most
-            const why = most == null ? "" : most === 1 ? `${x.opp} allows the most ${word}` : most === t.nD ? `${x.opp} allows the fewest ${word}` : most <= t.nD / 2 ? `${x.opp} allows the ${ordinal(most)}-most ${word}` : `${x.opp} allows the ${ordinal(t.dRank)}-fewest ${word}`;
             return (
             <div className={"px-3 py-1.5 bg-slate-100 dark:bg-slate-800/70 " + (tier === "great" ? "text-green-600" : tier === "tough" ? "text-red-500" : "text-slate-500 dark:text-slate-300")}>
               <div className="text-[11px] font-extrabold tracking-widest uppercase">{tier === "great" ? `Great matchup for ${word}` : tier === "tough" ? `Tough matchup for ${word}` : `No clear edge for ${word}`}</div>
-              {why && <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">{why} · each stat is judged on its own</div>}
             </div>
           ); })()}
           {/* tale of the tape: this offense on the left, what the other defense allows on the right */}
@@ -1646,6 +1643,136 @@ function PlayersHub({ players, teams, onSelect, injury }) {
 // ═══════════════ GAME VIEW (live) ════════════════════════════════
 // Opened from a matchup card. Polls /api/game every 30s while the game is
 // live: score + clock, scoring by quarter, each team's leaders, latest plays.
+// ── Game flow: who led and by how much, across the whole game, plus scoring runs ──
+function GameFlow({ flow, away, home, live }) {
+  if (!flow || flow.length < 2) return null;
+  const pts = [[0, 0, 0], ...flow];
+  const endT = Math.max(2880, pts[pts.length - 1][0] <= 2880 ? 2880 : 2880 + Math.ceil((pts[pts.length - 1][0] - 2880) / 300) * 300);
+  const W = 340, H = 118, mid = H / 2, pad = 6;
+  const margin = (r) => r[2] - r[1];                                  // home up, away down
+  const maxAbs = Math.max(8, ...pts.map((r) => Math.abs(margin(r))));
+  const X = (t) => (t / endT) * W, Y = (m) => mid - (m / maxAbs) * (mid - pad);
+  let line = `M0 ${mid}`;
+  for (let i = 1; i < pts.length; i++) line += ` H${X(pts[i][0]).toFixed(1)} V${Y(margin(pts[i])).toFixed(1)}`;
+  const lastX = live ? X(pts[pts.length - 1][0]) : W;
+  line += ` H${lastX.toFixed(1)}`;
+  const area = line + ` V${mid} H0 Z`;
+  // leads, ties, runs
+  let changes = 0, ties = 0, lead = 0, bigH = 0, bigA = 0;
+  const runs = { a: 0, h: 0 }; let cur = { side: null, n: 0 };
+  for (let i = 1; i < pts.length; i++) {
+    const m = margin(pts[i]); const side = m > 0 ? 1 : m < 0 ? -1 : 0;
+    if (side === 0) ties++; else { if (lead !== 0 && side !== lead) changes++; lead = side; }
+    bigH = Math.max(bigH, m); bigA = Math.max(bigA, -m);
+    const da = pts[i][1] - pts[i - 1][1], dh = pts[i][2] - pts[i - 1][2];
+    const who = dh > 0 && da === 0 ? "h" : da > 0 && dh === 0 ? "a" : null;
+    if (who) { cur = cur.side === who ? { side: who, n: cur.n + (who === "h" ? dh : da) } : { side: who, n: who === "h" ? dh : da }; runs[who] = Math.max(runs[who], cur.n); }
+  }
+  const ca = inkColor(teamColor(away.abbr)), ch = inkColor(teamColor(home.abbr));
+  const now = margin(pts[pts.length - 1]);
+  const onRun = live && cur.side && cur.n >= 7 ? { ab: cur.side === "h" ? home.abbr : away.abbr, n: cur.n, c: cur.side === "h" ? ch : ca } : null;
+  const qMarks = []; for (let t = 720; t < endT; t += t < 2880 ? 720 : 300) qMarks.push(t);
+  const Stat = ({ v, l }) => <div className="text-center"><div className="text-[15px] font-black tabular-nums text-slate-900 dark:text-white leading-none">{v}</div><div className="text-[8px] font-extrabold tracking-widest uppercase text-slate-400 mt-1">{l}</div></div>;
+  return (
+    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+      <div className="flex items-center justify-between px-4 py-2 border-b border-slate-100 dark:border-slate-800">
+        <span className="text-[10px] font-extrabold tracking-widest uppercase text-slate-900 dark:text-white">Game flow</span>
+        {onRun ? <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold text-white" style={{ backgroundColor: teamColor(onRun.ab) }}>{onRun.ab} on a {onRun.n}–0 run</span>
+          : <span className="text-[10px] font-bold text-slate-500 dark:text-slate-300">{now === 0 ? "Tied" : `${now > 0 ? home.abbr : away.abbr} by ${Math.abs(now)}`}</span>}
+      </div>
+      <div className="px-3 pt-2">
+        <svg viewBox={`0 0 ${W} ${H + 12}`} className="w-full block" role="img" aria-label="Lead by time">
+          <defs>
+            <clipPath id="gfUp"><rect x="0" y="0" width={W} height={mid} /></clipPath>
+            <clipPath id="gfDn"><rect x="0" y={mid} width={W} height={mid} /></clipPath>
+          </defs>
+          {qMarks.map((t) => <line key={t} x1={X(t)} x2={X(t)} y1="0" y2={H} stroke="currentColor" className="text-slate-200 dark:text-slate-700" strokeWidth="1" strokeDasharray="2 3" />)}
+          <path d={area} fill={ch} opacity="0.28" clipPath="url(#gfUp)" />
+          <path d={area} fill={ca} opacity="0.28" clipPath="url(#gfDn)" />
+          <line x1="0" x2={W} y1={mid} y2={mid} stroke="currentColor" className="text-slate-300 dark:text-slate-600" strokeWidth="1" />
+          <path d={line} fill="none" stroke={ch} strokeWidth="1.8" strokeLinejoin="round" clipPath="url(#gfUp)" />
+          <path d={line} fill="none" stroke={ca} strokeWidth="1.8" strokeLinejoin="round" clipPath="url(#gfDn)" />
+          {live && <circle cx={lastX} cy={Y(now)} r="3.2" fill={now >= 0 ? ch : ca} stroke="#fff" strokeWidth="1" />}
+          <text x="2" y="10" fontSize="8.5" fontWeight="800" fill={ch}>{home.abbr} +{bigH}</text>
+          <text x="2" y={H - 3} fontSize="8.5" fontWeight="800" fill={ca}>{away.abbr} +{bigA}</text>
+          {[0, ...qMarks].map((t, i) => <text key={t} x={X(t) + (X(Math.min(endT, t + (t < 2880 ? 720 : 300))) - X(t)) / 2} y={H + 10} fontSize="8" fontWeight="700" textAnchor="middle" fill="currentColor" className="text-slate-400">{i < 4 ? "Q" + (i + 1) : "OT" + (i - 3 > 1 ? i - 3 : "")}</text>)}
+        </svg>
+      </div>
+      <div className="grid grid-cols-4 gap-1 px-3 py-2.5 border-t border-slate-100 dark:border-slate-800 mt-1">
+        <Stat v={changes} l="Lead changes" /><Stat v={ties} l="Times tied" /><Stat v={`${runs.a}–0`} l={away.abbr + " best run"} /><Stat v={`${runs.h}–0`} l={home.abbr + " best run"} />
+      </div>
+    </div>
+  );
+}
+
+// ── Live prop tracker: each player's pregame line next to what he has right now ──
+// Line = the highest one he had hit in 70%+ of his games before tonight (same rule as the matchup breakdown).
+function PropTracker({ game, g, players, onSelectPlayer }) {
+  const [stat, setStat] = useState("pts");
+  const [logs, setLogs] = useState(null);
+  const key = [game.away.abbr, game.home.abbr].sort().join(",");
+  useEffect(() => { let alive = true; fetch("/api/season-stats?logs=season&teams=" + encodeURIComponent(key)).then((r) => (r.ok ? r.json() : null)).then((d) => alive && setLogs(d && d.players ? d.players : [])).catch(() => alive && setLogs([])); return () => { alive = false; }; }, [key]);
+  const live = g.state === "in", done = g.state === "post";
+  // minutes of game time left (regulation; in overtime, what's left of this period)
+  const left = (() => { if (done) return 0; const per = Number(g.period) || 1; const m = String(g.clock || "").match(/^(\d+):(\d+)/); const sec = m ? Number(m[1]) * 60 + Number(m[2]) : Number(g.clock) || 0; return per <= 4 ? ((4 - per) * 720 + sec) / 60 : sec / 60; })();
+  const tip = new Date(game.date).getTime();
+  const PILLS = [["pts", "Points", "PTS"], ["p3m", "Threes", "3PT"], ["reb", "Rebounds", "REB"], ["ast", "Assists", "AST"]];
+  const col = PILLS.find(([k]) => k === stat)[2];
+  const teams = [g.away, g.home].map((side) => {
+    const tb = g.box && (g.box[side.abbr] || Object.entries(g.box).find(([k]) => sameAbbr(k, side.abbr))?.[1]);
+    const rows = [];
+    for (const r of (tb && tb.rows) || []) {
+      if (r.dnp || !r.stats || !r.stats.length) continue;
+      const at = (c) => { const ix = tb.cols.indexOf(c); return ix >= 0 ? r.stats[ix] : null; };
+      const rec = (logs || []).find((l) => espnNrm(l.name) === espnNrm(r.full || r.name));
+      const before = rec ? rec.g.filter((x) => new Date(x.d).getTime() < tip - 3600000) : [];
+      if (before.length < 3) continue;
+      const vals = before.map((x) => x[stat] || 0);
+      let line = null; for (const L of CS_LINES[stat]) if (vals.filter((v) => v >= L).length / vals.length >= 0.7) line = L;
+      if (line == null) continue;
+      const cur = stat === "p3m" ? Number(String(at("3PT") || "0").split("-")[0]) || 0 : Number(at(col)) || 0;
+      const min = Number(String(at("MIN") || "0").split(":")[0]) || 0;
+      const avgMin = before.reduce((a, x) => a + (x.min || 0), 0) / before.length;
+      const pace = live && min >= 4 ? cur + (cur / min) * (avgMin / 48) * left : null;      // what he has + his rate × the minutes he'd normally still play
+      rows.push({ r, p: (players || []).find((x) => espnNrm(x.name) === espnNrm(r.full || r.name)), line, cur, min, pace, hit: cur >= line, rate: Math.round((vals.filter((v) => v >= line).length / vals.length) * 100) });
+    }
+    rows.sort((a, b) => b.line - a.line || b.cur - a.cur);
+    return { side, rows };
+  });
+  const all = teams.flatMap((t) => t.rows); const hits = all.filter((x) => x.hit).length;
+  return (
+    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+      <div className="flex items-center justify-between px-4 py-2 border-b border-slate-100 dark:border-slate-800">
+        <span className="text-[10px] font-extrabold tracking-widest uppercase text-slate-900 dark:text-white">Prop tracker</span>
+        {all.length > 0 && <span className="text-[10px] font-bold text-slate-500 dark:text-slate-300">{hits} of {all.length} {done ? "hit" : "hit so far"}</span>}
+      </div>
+      <div className="flex gap-1.5 px-3 pt-2.5">
+        {PILLS.map(([k, lbl]) => <button key={k} onClick={() => setStat(k)} className={"flex-1 py-1.5 rounded-full text-[11px] font-extrabold border " + (stat === k ? "bg-blue-600 text-white border-transparent" : "bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-300 border-slate-200 dark:border-slate-800")}>{lbl}</button>)}
+      </div>
+      {!logs ? <div className="px-4 py-5 text-center text-xs text-slate-400">Loading each player's line…</div> : all.length === 0 ? <div className="px-4 py-5 text-center text-xs text-slate-400">No player in this game has a line for this stat yet.</div> : teams.map(({ side, rows }) => rows.length > 0 && (
+        <div key={side.abbr} className="px-3 pt-2.5 last:pb-1">
+          <div className="flex items-center gap-1.5 mb-1"><img src={side.logo || TEAM_LOGOS[side.abbr] || ""} alt="" className="w-4 h-4 object-contain" style={logoTrim(side.abbr)} /><span className="text-[10px] font-extrabold tracking-widest uppercase text-slate-500 dark:text-slate-300">{side.abbr}</span></div>
+          {rows.map((x) => {
+            const pct = Math.min(100, (x.cur / x.line) * 100);
+            const tone = x.hit ? "#16a34a" : done ? "#ef4444" : x.pace == null ? "#94a3b8" : x.pace >= x.line ? "#16a34a" : x.pace >= x.line * 0.85 ? "#d97706" : "#ef4444";
+            return (
+              <button key={x.r.id || x.r.name} onClick={() => x.p && onSelectPlayer && onSelectPlayer(x.p)} className="w-full flex items-center gap-2 py-1.5 text-left">
+                <span className="w-[104px] shrink-0 min-w-0"><span className="block text-[12px] font-bold text-slate-900 dark:text-white truncate">{x.r.name}</span><span className="block text-[9px] font-semibold text-slate-400">{x.min} min · hits {x.rate}%</span></span>
+                <span className="flex-1 min-w-0">
+                  <span className="flex items-baseline justify-between"><span className="text-[12px] font-black tabular-nums text-slate-900 dark:text-white">{x.cur}<span className="text-slate-400 font-bold"> / {x.line}+</span></span>
+                    <span className="text-[10px] font-extrabold tabular-nums" style={{ color: tone }}>{x.hit ? "HIT ✓" : done ? "MISSED" : x.pace == null ? "—" : "on pace for " + Math.round(x.pace)}</span></span>
+                  <span className="block h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 mt-1 overflow-hidden"><span className="block h-full rounded-full" style={{ width: Math.max(3, pct) + "%", backgroundColor: tone }} /></span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ))}
+      <div className="px-4 py-2 text-[9px] text-slate-400 leading-snug">Line = the highest one he had hit in 70% or more of his games before tonight. "On pace" takes what he has, his rate per minute tonight, and the minutes he normally still plays. It's a rough guide: foul trouble or a blowout can change it. Scores run 20–40 seconds behind TV.</div>
+    </div>
+  );
+}
+
 function GameView({ game, teams, players, onBack, onSelectTeam, onSelectPlayer }) {
   const [d, setD] = useState(null);
   const [boxTeam, setBoxTeam] = useState(game.away.abbr);
@@ -1718,6 +1845,8 @@ function GameView({ game, teams, players, onBack, onSelectTeam, onSelectPlayer }
             ))}
           </div>
         )}
+        {state !== "pre" && g && <GameFlow flow={g.flow} away={away} home={home} live={isLive} />}
+        {state !== "pre" && g && g.box && Object.keys(g.box).length > 0 && <PropTracker game={game} g={g} players={players} onSelectPlayer={onSelectPlayer} />}
         {g && Object.keys(g.leaders || {}).length > 0 && (
           <div>
             <div className="text-[12px] font-extrabold tracking-widest text-slate-900 dark:text-white uppercase mb-2 px-1">Leaders</div>
