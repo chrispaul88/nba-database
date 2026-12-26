@@ -271,7 +271,11 @@ function faDeadline(c) {
 // The contract in force: Status = Active. With none, the most recent one still
 // drives the card — unless it's been closed out (Expired / Terminated / Waived /
 // Bought out / Declined), in which case there is no active contract.
-const CLOSED = /expired|terminated|waived|bought|declined|void|released/i;
+const CLOSED = /expired|terminated|waived|bought|declined|void|released|dead/i;
+// Dead cap: money a team still owes a player it let go. Airtable: a contract with Status "Dead Cap", Team = the club
+// carrying the charge, and a salary row per season. It counts in that team's payroll and cap math, never as his active deal.
+const DEAD = /dead/i;
+const deadFor = (abbr, players) => { const out = []; for (const p of players || []) for (const c of p.contracts || []) if (DEAD.test(String(c.status || "")) && sameAbbr(toAbbr(c.team) || c.team, abbr)) out.push({ p, c }); return out; };
 const activeOf = (p) => {
   const cs = p.contracts || [];
   const open = cs.filter((c) => !CLOSED.test(String(c.status || "")));
@@ -778,6 +782,7 @@ function CompareView({ a, b, color, onSwap }) {
 const CS_LINES = { pts: [5, 10, 15, 20, 25, 30, 35, 40, 45, 50], reb: [4, 6, 8, 10, 12, 14, 16, 18, 20], ast: [2, 4, 6, 8, 10, 12, 14, 16], p3m: [1, 2, 3, 4, 5, 6, 7, 8] };
 const CS_LABEL = { pts: "PTS", reb: "REB", ast: "AST", p3m: "3PM" };
 const CS_STATS = ["pts", "reb", "ast", "p3m"];
+const CS_FLOOR = { pts: 10, reb: 4, ast: 4, p3m: 1 };       // lines below these are too easy to be worth showing
 function CheatSheet({ games, teams, players, onSelect, embedded, onMatchup }) {
   const [stat, setStat] = useState("pts");               // which prop the tables show: pts · p3m · reb · ast
   const [mode, setMode] = useState("safe");              // cheat sheet list: "safe" (high probability) or "long" (longshots)
@@ -885,7 +890,7 @@ function CheatSheet({ games, teams, players, onSelect, embedded, onMatchup }) {
   };
   const rate = (c) => (c.n ? Math.round((c.h / c.n) * 100) : 0);
   // The default line: the highest one he has cleared in 70% or more of his games this season
-  const defaultLine = (rec, k) => { let best = null; for (const L of CS_LINES[k]) if (rate(hitsOf(rec, k, L).all) >= floor) best = L; return best; };
+  const defaultLine = (rec, k) => { let best = null; for (const L of CS_LINES[k]) if (L >= CS_FLOOR[k] && rate(hitsOf(rec, k, L).all) >= floor) best = L; return best; };
   // The price where a bet at this hit rate breaks even, in American odds
   const fairOdds = (c) => { if (!c.n || c.h === 0 || c.h === c.n) return "—"; const q = c.h / c.n; return q >= 0.5 ? "-" + Math.round((100 * q) / (1 - q)) : "+" + Math.round((100 * (1 - q)) / q); };
   const toneOf = (c) => { const r = rate(c); return !c.n ? "bg-slate-50 dark:bg-slate-800/50 text-slate-300 dark:text-slate-600" : r >= 90 ? "bg-green-600 text-white" : r >= 80 ? "bg-green-100 text-green-800" : r >= 70 ? "bg-amber-100 text-amber-800" : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"; };
@@ -911,7 +916,7 @@ function CheatSheet({ games, teams, players, onSelect, embedded, onMatchup }) {
   // One player row (line · L5 · L10 · season) with its tap-to-open ladder. Used by the matchup
   // breakdown (default line = 70% rule) and by the cheat sheet (pickLine = the 80% line, plus tags).
   const renderRow = (r, x, pickLine, tags) => {
-              const dl = pickLine != null ? pickLine : defaultLine(r.rec, stat); const L = dl ?? CS_LINES[stat][0]; const h = hitsOf(r.rec, stat, L);
+              const dl = pickLine != null ? pickLine : defaultLine(r.rec, stat); const L = dl ?? CS_FLOOR[stat]; const h = hitsOf(r.rec, stat, L);
               const rowKey = x.key + r.rec.name + (pickLine != null ? "pick" : ""); const isOpen = openRow === rowKey;
               const swing = r.min5 - r.min; const ix = CS_LINES[stat].indexOf(L);
               const ladder = CS_LINES[stat].slice(Math.max(0, ix - 1), ix + 3);
@@ -1086,7 +1091,7 @@ function CheatSheet({ games, teams, players, onSelect, embedded, onMatchup }) {
         </div>
       );
     }
-    const FLOOR_LINE = { pts: 10, reb: 4, ast: 4, p3m: 1 };          // skip lines too low to be worth a bet
+    const FLOOR_LINE = CS_FLOOR;
     const picks = [];
     for (const x of blocks) {
       if (x.live) continue;
@@ -1705,8 +1710,7 @@ function GameFlow({ flow, away, home, live }) {
   );
 }
 
-// ── Live prop tracker: each player's pregame line next to what he has right now ──
-// Line = the highest one he had hit in 70%+ of his games before tonight (same rule as the matchup breakdown).
+// ── Live prop tracker: the game's Cheat Sheet props next to what each player has right now ──
 function PropTracker({ game, g, players, onSelectPlayer }) {
   const [stat, setStat] = useState("pts");
   const [logs, setLogs] = useState(null);
@@ -1726,9 +1730,13 @@ function PropTracker({ game, g, players, onSelectPlayer }) {
       const at = (c) => { const ix = tb.cols.indexOf(c); return ix >= 0 ? r.stats[ix] : null; };
       const rec = (logs || []).find((l) => espnNrm(l.name) === espnNrm(r.full || r.name));
       const before = rec ? rec.g.filter((x) => new Date(x.d).getTime() < tip - 3600000) : [];
-      if (before.length < 3) continue;
-      const vals = before.map((x) => x[stat] || 0);
-      let line = null; for (const L of CS_LINES[stat]) if (vals.filter((v) => v >= L).length / vals.length >= 0.7) line = L;
+      if (before.length < 5) continue;
+      const mins = (list) => list.reduce((a, x) => a + (x.min || 0), 0) / (list.length || 1);
+      if (Math.max(mins(before), mins(before.slice(-5))) < 18) continue;          // real rotation minutes only
+      const vals = before.map((x) => x[stat] || 0), l10 = vals.slice(-10);
+      const share = (list, L) => list.filter((v) => v >= L).length / list.length;
+      // same bar as the Cheat Sheet: 80%+ on the season, 70%+ of the last 10, and no line too low to matter
+      let line = null; for (const L of CS_LINES[stat]) if (L >= CS_FLOOR[stat] && share(vals, L) >= 0.8 && share(l10, L) >= 0.7) line = L;
       if (line == null) continue;
       const cur = stat === "p3m" ? Number(String(at("3PT") || "0").split("-")[0]) || 0 : Number(at(col)) || 0;
       const min = Number(String(at("MIN") || "0").split(":")[0]) || 0;
@@ -1743,13 +1751,13 @@ function PropTracker({ game, g, players, onSelectPlayer }) {
   return (
     <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
       <div className="flex items-center justify-between px-4 py-2 border-b border-slate-100 dark:border-slate-800">
-        <span className="text-[10px] font-extrabold tracking-widest uppercase text-slate-900 dark:text-white">Prop tracker</span>
+        <span className="text-[10px] font-extrabold tracking-widest uppercase text-slate-900 dark:text-white">Cheat Sheet props · live</span>
         {all.length > 0 && <span className="text-[10px] font-bold text-slate-500 dark:text-slate-300">{hits} of {all.length} {done ? "hit" : "hit so far"}</span>}
       </div>
       <div className="flex gap-1.5 px-3 pt-2.5">
         {PILLS.map(([k, lbl]) => <button key={k} onClick={() => setStat(k)} className={"flex-1 py-1.5 rounded-full text-[11px] font-extrabold border " + (stat === k ? "bg-blue-600 text-white border-transparent" : "bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-300 border-slate-200 dark:border-slate-800")}>{lbl}</button>)}
       </div>
-      {!logs ? <div className="px-4 py-5 text-center text-xs text-slate-400">Loading each player's line…</div> : all.length === 0 ? <div className="px-4 py-5 text-center text-xs text-slate-400">No player in this game has a line for this stat yet.</div> : teams.map(({ side, rows }) => rows.length > 0 && (
+      {!logs ? <div className="px-4 py-5 text-center text-xs text-slate-400">Loading each player's line…</div> : all.length === 0 ? <div className="px-4 py-5 text-center text-xs text-slate-400">No Cheat Sheet prop in this game for this stat.</div> : teams.map(({ side, rows }) => rows.length > 0 && (
         <div key={side.abbr} className="px-3 pt-2.5 last:pb-1">
           <div className="flex items-center gap-1.5 mb-1"><img src={side.logo || TEAM_LOGOS[side.abbr] || ""} alt="" className="w-4 h-4 object-contain" style={logoTrim(side.abbr)} /><span className="text-[10px] font-extrabold tracking-widest uppercase text-slate-500 dark:text-slate-300">{side.abbr}</span></div>
           {rows.map((x) => {
@@ -1768,7 +1776,7 @@ function PropTracker({ game, g, players, onSelectPlayer }) {
           })}
         </div>
       ))}
-      <div className="px-4 py-2 text-[9px] text-slate-400 leading-snug">Line = the highest one he had hit in 70% or more of his games before tonight. "On pace" takes what he has, his rate per minute tonight, and the minutes he normally still plays. It's a rough guide: foul trouble or a blowout can change it. Scores run 20–40 seconds behind TV.</div>
+      <div className="px-4 py-2 text-[9px] text-slate-400 leading-snug">These are the props that made the Cheat Sheet before tip-off (80%+ on the season, 70%+ of his last 10, 18+ minutes, no low lines). "On pace" takes what he has, his rate per minute tonight, and the minutes he normally still plays. It's a rough guide: foul trouble or a blowout can change it. Scores run 20–40 seconds behind TV.</div>
     </div>
   );
 }
@@ -1845,7 +1853,6 @@ function GameView({ game, teams, players, onBack, onSelectTeam, onSelectPlayer }
             ))}
           </div>
         )}
-        {state !== "pre" && g && <GameFlow flow={g.flow} away={away} home={home} live={isLive} />}
         {state !== "pre" && g && g.box && Object.keys(g.box).length > 0 && <PropTracker game={game} g={g} players={players} onSelectPlayer={onSelectPlayer} />}
         {g && Object.keys(g.leaders || {}).length > 0 && (
           <div>
@@ -3459,7 +3466,10 @@ function TeamSchedule({ team, abbr, teams, onSelectTeam, onOpenGame, tilesOnly }
     { lbl: "Home", big: homeP.length ? rec(homeP) : "—", bigCls: margin(homeP) == null ? "text-slate-400" : margin(homeP) > 0 ? "text-green-600" : margin(homeP) < 0 ? "text-red-500" : "text-amber-600", sub: homeP.length ? `${fmtNet(margin(homeP))} margin` : "no home games yet" },
     { lbl: "Away", big: roadP.length ? rec(roadP) : "—", bigCls: margin(roadP) == null ? "text-slate-400" : margin(roadP) > 0 ? "text-green-600" : margin(roadP) < 0 ? "text-red-500" : "text-amber-600", sub: roadP.length ? `${fmtNet(margin(roadP))} margin` : "no road games yet" },
   ];
-  let w = 0, l = 0;
+  const recAt = {}; { let w = 0, l = 0; for (const g of games) { if (g.completed) { if (g.win) w++; else l++; } recAt[g.id] = [w, l]; } }   // record after each game
+  const [schedView, setSchedView] = useState(null);                 // "upcoming" | "results"; opens on what's next
+  const view = schedView || (upcoming.length ? "upcoming" : "results");
+  const shownGames = view === "upcoming" ? upcoming : played.slice().reverse();      // next game first, or latest result first
   if (tilesOnly) return (
       <div className="grid grid-cols-4 gap-1.5">
         {tiles.map((t) => (
@@ -3483,14 +3493,17 @@ function TeamSchedule({ team, abbr, teams, onSelectTeam, onOpenGame, tilesOnly }
         ))}
       </div>
       <div className="flex items-center justify-between mt-5 mb-2 px-1">
-        <span className="text-[12px] font-extrabold tracking-widest text-slate-900 dark:text-white uppercase">Schedule</span>
+        <span className="flex gap-1 p-0.5 rounded-full bg-slate-200/70 dark:bg-slate-800">
+          {[["upcoming", `Upcoming · ${upcoming.length}`], ["results", `Results · ${played.length}`]].map(([k, lbl]) => <button key={k} onClick={() => setSchedView(k)} className={"px-3 py-1 rounded-full text-[11px] font-extrabold " + (view === k ? "bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm" : "text-slate-500 dark:text-slate-400")}>{lbl}</button>)}
+        </span>
         <span className="flex gap-1.5"><span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-red-100 text-red-600">tough</span><span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-green-100 text-green-700">favorable</span></span>
       </div>
       {!d && <div className="text-center text-xs text-slate-400 py-8">Loading schedule…</div>}
       {d && d.error && <div className="text-center text-xs text-slate-400 py-8">Couldn't load the schedule. Try again in a minute.</div>}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
-        {games.map((g) => {
-          if (g.completed) { if (g.win) w++; else l++; }
+        {shownGames.length === 0 && d && !d.error && <div className="text-center text-xs text-slate-400 py-8">{view === "upcoming" ? "No games left on the schedule." : "No games played yet."}</div>}
+        {shownGames.map((g) => {
+          const [w, l] = recAt[g.id] || [0, 0];
           const net = netOf(g.opp);
           const dt = new Date(g.date);
           const oppT = byAbbr(g.opp);
@@ -3762,9 +3775,28 @@ function TeamProfile({ roster, abbr, teams, players }) {
     const o = { abbr: ab }; for (const [k, , , kind] of PROFILE_STATS) o[k] = teamStatLine(r, k, kind === "pct"); return o;
   }), [teams, players, LIVE_STATS.teams]);
   const color = teamColor(abbr);
+  // The team in a few words: what it's best at and where it's weakest, from the same ranks shown below
+  const TRAIT = { pts: "scoring", fg: "field goal %", p3: "three-point %", ft: "free throw %", p3m: "threes made", fta: "getting to the line", reb: "rebounding", oreb: "offensive rebounding", ast: "assists", stl: "steals", blk: "blocks", tov: "turnovers" };
+  const ranked = Object.keys(TRAIT).map((k) => {
+    const def = PROFILE_STATS.find((x) => x[0] === k); if (!def) return null;
+    const vals = league.map((t) => t[k]).filter((v) => v != null); const mine = league.find((t) => t.abbr === abbr)?.[k];
+    if (vals.length < 10 || mine == null) return null;
+    return { k, n: vals.length, rank: (def[2] ? vals.filter((v) => v < mine).length : vals.filter((v) => v > mine).length) + 1 };
+  }).filter(Boolean).sort((a, b) => a.rank - b.rank);
+  const word = (r, good) => (r.k === "tov" ? (good ? "fewest turnovers" : "turnovers") : TRAIT[r.k]);
+  const best5 = ranked.filter((r) => r.rank <= 5), best10 = ranked.filter((r) => r.rank <= 10);
+  const strengths = (best5.length ? best5 : best10).slice(0, 3);
+  const worst5 = ranked.filter((r) => r.rank > r.n - 5), worst10 = ranked.filter((r) => r.rank > r.n - 10);
+  const weaknesses = (worst5.length ? worst5 : worst10).slice().reverse().slice(0, 3);
+  const Chips = ({ list, good }) => list.map((r) => <span key={r.k} className={"px-2 py-0.5 rounded-full text-[11px] font-bold whitespace-nowrap " + (good ? "bg-green-100 text-green-800" : "bg-red-100 text-red-700")}>{ordinal(r.rank)} in {word(r, good)}</span>);
   return (
     <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm px-4 py-3">
-      <div className="text-[10px] font-semibold text-slate-400 mb-2">{abbr} vs the league · bar = {abbr} · tick = league average</div>
+      {ranked.length > 0 && (
+        <div className="mb-3 space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5"><span className="w-[74px] text-[9px] font-extrabold tracking-widest uppercase text-green-600">Strengths</span>{strengths.length ? <Chips list={strengths} good /> : <span className="text-[11px] text-slate-400">Nothing in the top 10</span>}</div>
+          <div className="flex flex-wrap items-center gap-1.5"><span className="w-[74px] text-[9px] font-extrabold tracking-widest uppercase text-red-500">Weaknesses</span>{weaknesses.length ? <Chips list={weaknesses} /> : <span className="text-[11px] text-slate-400">Nothing in the bottom 10</span>}</div>
+        </div>
+      )}
       {PROFILE_GROUPS.map(([title, keys]) => {
         const rows = keys.map((key) => PROFILE_STATS.find((x) => x[0] === key)).filter(Boolean).map(([k, lbl, lowerBetter, kind]) => {
         const vals = league.map((t) => t[k]).filter((v) => v != null);
@@ -3887,6 +3919,7 @@ const BUCKETS = [
   ["nonGtd", "Non-guaranteed", "#94a3b8"],
   ["playerOpt", "Player option", "#16a34a"],
   ["teamOpt", "Team option", "#dc2626"],
+  ["dead", "Dead cap", "#475569"],
 ];
 
 // Payroll bars in the team's own colors: guaranteed = primary, player option =
@@ -3896,9 +3929,10 @@ function bucketColor(b, color, fallback) {
   if (b === "committed") return color;
   if (b === "playerOpt") return mixHex(color, "#ffffff", 0.45);
   if (b === "teamOpt") return mixHex(color, "#000000", 0.35);
+  if (b === "dead") return "#475569";
   return fallback;
 }
-function CapOutlook({ roster, color, onSelectPlayer }) {
+function CapOutlook({ roster, dead, color, onSelectPlayer }) {
   const tileBorder = () => inkColor(color), teamInk = () => inkColor(color), abbr = "";
   const y0 = startYear(CURRENT_SEASON);
   const years = [y0, y0 + 1, y0 + 2, y0 + 3];
@@ -3913,10 +3947,11 @@ function CapOutlook({ roster, color, onSelectPlayer }) {
       const b = bucketOf(y); if (!b) continue;
       rows.push({ p, salary: y.salary, bucket: b, type: String(y.type || "G").toUpperCase() });
     }
+    for (const x of dead || []) { const y = (x.c.years || []).find((yy) => startYear(yy.season) === yr && yy.salary != null); if (y) rows.push({ p: x.p, salary: y.salary, bucket: "dead", type: "DEAD" }); }
     rows.sort((a, b) => b.salary - a.salary);
     const byBucket = {}; for (const r of rows) byBucket[r.bucket] = (byBucket[r.bucket] || 0) + r.salary;
     return { yr, rows, byBucket, total: rows.reduce((a, r) => a + r.salary, 0), lines: capFor(yr) };
-  }), [roster, y0]);
+  }), [roster, dead, y0]);
 
   const W = 340, H = 250, padL = 8, padR = 82, padT = 12, padB = 26;
   const maxY = Math.max(...data.map((d) => Math.max(d.total, d.lines.apron2))) * 1.06;
@@ -3984,7 +4019,7 @@ function CapOutlook({ roster, color, onSelectPlayer }) {
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
             {cur.rows.length === 0 && <div className="text-center text-sm text-slate-400 py-8 px-6">No salary on the books for {seasonLabel(cur.yr)} yet.</div>}
             {cur.rows.map(({ p, salary, bucket, type }) => (
-              <button key={p.id} onClick={() => onSelectPlayer(p)} className="w-full flex items-center gap-3 px-4 py-2.5 text-left active:bg-slate-50 dark:active:bg-slate-800">
+              <button key={p.id + bucket} onClick={() => onSelectPlayer(p)} className="w-full flex items-center gap-3 px-4 py-2.5 text-left active:bg-slate-50 dark:active:bg-slate-800">
                 <Avatar p={p} />
                 <span className="flex-1 min-w-0">
                   <span className="flex items-baseline justify-between">
@@ -4111,7 +4146,9 @@ function TeamDetail({ team, teams, players, onBack, onSelectPlayer, onSelectTeam
   const toggleC = (k) => setCView((v) => (v === k ? "list" : k));
   const faTeam = isFaTeam(team);
   const roster = rosterOf(team, players);
-  const payroll = roster.reduce((a, p) => a + currentSalary(p), 0);
+  const dead = faTeam ? [] : deadFor(abbr, players);
+  const deadNow = dead.reduce((a, x) => a + ((x.c.years || []).find((y) => y.season === CURRENT_SEASON && y.salary != null)?.salary || 0), 0);
+  const payroll = roster.reduce((a, p) => a + currentSalary(p), 0) + deadNow;
 
   const groups = {};
   for (const p of roster) {
@@ -4172,7 +4209,7 @@ function TeamDetail({ team, teams, players, onBack, onSelectPlayer, onSelectTeam
             const ageCls = ageRank ? (ageRank <= 10 ? "text-green-600 dark:text-green-400" : ageRank <= 20 ? "text-yellow-600 dark:text-yellow-400" : "text-red-500 dark:text-red-400") : null;
             return (
               <>
-                <Tile borderColor={tileBorder(abbr)} labelColor={teamInk(abbr)} value={payroll ? fmtM(payroll) : "—"} label="Payroll" sub={roster.length + " players"} onClick={() => toggleC("cap")} active={cView === "cap"} activeColor={teamColor(abbr)} />
+                <Tile borderColor={tileBorder(abbr)} labelColor={teamInk(abbr)} value={payroll ? fmtM(payroll) : "—"} label="Payroll" sub={roster.length + " players" + (deadNow > 0 ? " · " + fmtM(deadNow) + " dead" : "")} onClick={() => toggleC("cap")} active={cView === "cap"} activeColor={teamColor(abbr)} />
                 <Tile borderColor={tileBorder(abbr)} labelColor={teamInk(abbr)} value={fa} label="Free Agents" sub={"(Summer " + (startYear(CURRENT_SEASON) + 1) + ")"} onClick={() => toggleC("fa")} active={faOnly} activeColor={teamColor(abbr)} />
                 <Tile borderColor={tileBorder(abbr)} labelColor={teamInk(abbr)} value={avgAge != null ? avgAge.toFixed(1) : "—"} label="Avg Age" sub={ageRank ? { label: ordinal(ageRank) + (ageRank <= 3 ? " youngest" : ageRank >= ageRanked.length - 2 ? " oldest" : ""), cls: ageCls } : null} onClick={() => toggleC("bio")} active={cView === "bio"} activeColor={teamColor(abbr)} />
               </>
@@ -4286,7 +4323,7 @@ function TeamDetail({ team, teams, players, onBack, onSelectPlayer, onSelectTeam
             </div>
           </div>
         ))}
-        {seg === "contracts" && cView === "cap" && <CapOutlook roster={roster} color={teamColor(abbr)} onSelectPlayer={onSelectPlayer} />}
+        {seg === "contracts" && cView === "cap" && <CapOutlook roster={roster} dead={dead} color={teamColor(abbr)} onSelectPlayer={onSelectPlayer} />}
         {seg === "contracts" && cView === "bio" && <BioPanel roster={roster} abbr={abbr} teams={teams} players={players} color={teamColor(abbr)} onSelectPlayer={onSelectPlayer} />}
         {seg === "schedule" && <TeamSchedule team={team} abbr={abbr} teams={teams} onSelectTeam={onSelectTeam} onOpenGame={onOpenGame} />}
         {seg === "contracts" && (
